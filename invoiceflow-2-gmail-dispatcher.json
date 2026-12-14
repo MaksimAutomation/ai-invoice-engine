@@ -1,0 +1,194 @@
+{
+  "name": "Gmail Dispatcher",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 📬 Gmail Dispatcher\nКаждую минуту забирает новые непрочитанные письма с вложениями, режет их на отдельные файлы и запускает **Triage Engine** на каждый файл (без ожидания). После этого письмо помечается прочитанным. Письма без подходящих файлов тоже помечаются.",
+        "height": 300,
+        "width": 960,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -440
+      ],
+      "name": "Note: About",
+      "id": "98886864-f7ee-4ab7-9c63-482e94907c8f"
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "maxResults": 20,
+        "filters": {
+          "q": "is:unread has:attachment"
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "0e7a03df-9989-4c5f-8f25-7559dddaa894",
+      "name": "Gmail Trigger"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "TRIAGE_ENGINE_WORKFLOW_ID",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        672,
+        -100
+      ],
+      "id": "f7d7504e-5998-4e26-8ca7-bf48313109e3",
+      "name": "Process Document (Triage Engine)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Каждое письмо -> отдельный item на каждый PDF.\n// Если PDF нет, берём остальные вложения, кроме мелких картинок из подписи:\n// движок их отклонит и сообщит, что нужен PDF.\n// Письма без подходящих файлов выходят одним item с has_file = false,\n// чтобы их тоже пометить прочитанными.\nconst SIGNATURE_IMAGE_MAX = 20 * 1024;\n\nfunction sizeBytes(file) {\n  const m = String(file.fileSize || '').match(/([\\d.,]+)\\s*(b|kb|mb|gb)\\b/i);\n  if (!m) return Infinity;\n  const n = parseFloat(m[1].replace(',', '.'));\n  const mult = { b: 1, kb: 1024, mb: 1048576, gb: 1073741824 }[m[2].toLowerCase()];\n  return n * mult;\n}\n\nconst isPdf = (f) =>\n  (f.mimeType || '').toLowerCase() === 'application/pdf' ||\n  (f.fileName || '').toLowerCase().endsWith('.pdf');\n\nconst results = [];\nconst items = $input.all();\n\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const binaries = item.binary || {};\n  const keys = Object.keys(binaries);\n  const from = item.json.from;\n\n  const meta = {\n    source: 'gmail',\n    email_id: item.json.id || null,\n    email_from: from?.text || (typeof from === 'string' ? from : null),\n    email_subject: item.json.subject || null\n  };\n\n  let targets = keys.filter((k) => isPdf(binaries[k]));\n  if (targets.length === 0) {\n    targets = keys.filter((k) => {\n      const f = binaries[k];\n      const isImage = (f.mimeType || '').toLowerCase().startsWith('image/');\n      return !(isImage && sizeBytes(f) < SIGNATURE_IMAGE_MAX);\n    });\n  }\n\n  if (targets.length === 0) {\n    results.push({ json: { ...meta, has_file: false }, pairedItem: { item: i } });\n    continue;\n  }\n\n  targets.forEach((key, idx) => {\n    results.push({\n      json: {\n        ...meta,\n        has_file: true,\n        email_attachment_count: targets.length,\n        attachment_index: idx + 1\n      },\n      binary: { invoice_file: binaries[key] },\n      pairedItem: { item: i }\n    });\n  });\n}\n\nreturn results;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "name": "Extract Attachments",
+      "id": "c28fd382-c28e-4f84-8fb9-6eead68353f6"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "cf7c15ab-a3d1-4ade-9a88-a85a3ad78edd",
+              "leftValue": "={{ $json.has_file === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        0
+      ],
+      "name": "Has File?",
+      "id": "d5f130c1-03ea-471c-a70b-4261431a5175"
+    },
+    {
+      "parameters": {
+        "operation": "markAsRead",
+        "messageId": "={{ $json.email_id }}"
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        672,
+        140
+      ],
+      "name": "Mark Email as Read",
+      "webhookId": "b6d09139-28c8-4235-8335-6e7eeec606f4",
+      "onError": "continueRegularOutput",
+      "id": "4c329a0a-b0db-4dd5-9e2b-bd3e8ba8d3c0"
+    }
+  ],
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Extract Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Attachments": {
+      "main": [
+        [
+          {
+            "node": "Has File?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has File?": {
+      "main": [
+        [
+          {
+            "node": "Process Document (Triage Engine)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Mark Email as Read",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Email as Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Europe/Warsaw"
+  },
+  "tags": []
+}

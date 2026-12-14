@@ -1,0 +1,103 @@
+{
+  "name": "WF-04: Global Error Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 🚨 Global Error Handler\nЛовит сбои Triage Engine, Gmail Dispatcher и CFO Digest, включая ошибки запуска триггеров (например, истёкшую авторизацию Google). Пишет в failed_documents и шлёт сообщение в Telegram.",
+        "height": 300,
+        "width": 680,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -400
+      ],
+      "name": "Note: About",
+      "id": "21652c00-7cca-4190-ab42-cb7a4f63280d"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "a1cc810f-8f81-40fa-bc44-b8ebd8eddf55",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ String((() => {\n  const e = $('Error Trigger').first().json || {};\n  const ex = e.execution || {};\n  const tr = e.trigger || {};\n  const err = ex.error || tr.error || {};\n  const isTrigger = !e.execution && Boolean(e.trigger);\n  const msg = String(err.message || 'Неизвестная ошибка');\n  const short = msg.length > 600 ? `${msg.slice(0, 600)}…` : msg;\n  return [\n    isTrigger ? `🚨 СБОЙ ЗАПУСКА WORKFLOW` : `🚨 СБОЙ В WORKFLOW`,\n    `Workflow: ${e.workflow?.name || 'Неизвестно'}`,\n    isTrigger\n      ? `Триггер не смог запуститься. Частая причина: истекла авторизация Google (Gmail/Drive/Sheets).`\n      : `Нода: ${ex.lastNodeExecuted || err.node?.name || 'Неизвестно'}`,\n    ex.id ? `Execution ID: ${ex.id}` : '',\n    `Ошибка: ${short}`,\n    ex.url ? `Ссылка на лог: ${ex.url}` : ''\n  ].filter(Boolean).join('\\n');\n})() ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "66298bd0-1da2-4050-b85c-8e4aeee0e9a5",
+      "name": "Send Error Alert",
+      "webhookId": "804924b3-bc91-4f1a-b5ab-788ca1352bb2",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 4000
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO failed_documents (\n  workflow_name,\n  node_name,\n  execution_id,\n  source_message_id,\n  file_name,\n  error_message\n)\nVALUES ($1, $2, $3, $4, $5, $6);",
+        "options": {
+          "queryReplacement": "={{ (() => {\n  const ex = $json.execution || {};\n  const err = ex.error || ($json.trigger || {}).error || {};\n  return [\n    $json.workflow?.name || 'Unknown Workflow',\n    ex.lastNodeExecuted || err.node?.name || (ex.id ? 'Unknown Node' : 'Trigger'),\n    String(ex.id || ''),\n    err.context?.source_message_id || null,\n    err.context?.file_name || null,\n    String(err.message || 'Unknown error').slice(0, 2000)\n  ];\n})() }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        224,
+        0
+      ],
+      "id": "146b8bcd-2336-4ce9-852b-f6f7420dfaf7",
+      "name": "Log Failed Document",
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Log Failed Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Failed Document": {
+      "main": [
+        [
+          {
+            "node": "Send Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Europe/Warsaw"
+  },
+  "tags": []
+}

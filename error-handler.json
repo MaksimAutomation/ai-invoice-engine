@@ -1,0 +1,82 @@
+{
+  "name": "Error Handler v2",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "f57ffdfc-399f-44ac-bc49-eb9123857626",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build a readable alert. Works for node errors and for trigger errors.\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst d = $input.first().json;\nconst ex = d.execution ?? {};\nconst tr = d.trigger ?? {};\nconst err = ex.error ?? tr.error ?? {};\nconst message = String(err.message ?? err.description ?? 'Unknown error').slice(0, 600);\n\nconst lines = [\n  '🚨 <b>Ошибка в сценарии</b>',\n  'Сценарий: ' + esc(d.workflow?.name ?? '—'),\n  'Нода: ' + esc(ex.lastNodeExecuted ?? (d.trigger ? 'trigger' : '—')),\n  'Ошибка: ' + esc(message),\n];\nif (ex.url) lines.push('Запуск: ' + esc(ex.url));\nreturn [{ json: { text: lines.join('\\n') } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "e65bc609-7964-4ee2-8e61-cdecc7a1cb87",
+      "name": "Format Alert"
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "d259032e-0d16-4355-8f5d-60ff5d905571",
+      "name": "TG: Error Alert",
+      "webhookId": "11e56371-3cbe-4ab6-b2a0-8667736a7af1",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Alert": {
+      "main": [
+        [
+          {
+            "node": "TG: Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Europe/Moscow"
+  },
+  "tags": []
+}

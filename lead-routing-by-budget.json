@@ -1,0 +1,344 @@
+{
+  "name": "Lead Routing by Budget v2",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-routing",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "b721e9df-a6db-474b-ab1d-078138b537a4",
+      "name": "Webhook (POST)",
+      "webhookId": "0cd5b742-ca11-43ae-85c4-ffa5daa1c0db"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate the request and pick a segment by budget.\n// Thresholds are the same as in the first version: VIP >= 1000, standard_1 >= 600, standard_2 >= 300, mini < 300.\nconst SHEETS = { VIP: 'VIP', standard_1: 'Standard_1', standard_2: 'Standard_2', mini: 'mini', Fallback: 'Fallback' };\nconst TITLES = {\n  VIP: '🔥 VIP-заявка',\n  standard_1: 'В очередь standard_1',\n  standard_2: 'В очередь standard_2',\n  mini: 'В очередь mini',\n  Fallback: '⚠️ Ручная проверка',\n};\n\nreturn $input.all().map((item) => {\n  const body = item.json.body ?? {};\n  const name = String(body.client_name ?? '').trim().slice(0, 120);\n  const rawBudget = String(body.budget ?? '').replace(/\\s/g, '').replace(',', '.');\n  const budget = Number(rawBudget);\n\n  const errors = [];\n  if (!name) errors.push('client_name is required');\n  if (rawBudget === '' || !Number.isFinite(budget) || budget < 0) errors.push('budget must be a non-negative number');\n\n  let segment = 'Fallback';\n  if (errors.length === 0) {\n    segment = budget >= 1000 ? 'VIP' : budget >= 600 ? 'standard_1' : budget >= 300 ? 'standard_2' : 'mini';\n  }\n\n  return {\n    json: {\n      valid: errors.length === 0,\n      errors,\n      client_name: name || '(no name)',\n      budget: errors.length === 0 ? budget : String(body.budget ?? ''),\n      segment,\n      sheet: SHEETS[segment],\n      title: TITLES[segment],\n      source_url: String(body.source_url ?? item.json.headers?.referer ?? ''),\n    },\n  };\n});\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "88b62d54-a6b6-4757-beda-7bed0d14a724",
+      "name": "Validate & Segment"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b7b0d531-86ea-41a5-95a9-f3d99348e1fd",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "baa02f40-48c8-4321-810a-96efa114bc98",
+      "name": "Valid?"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, segment: $json.segment }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        672,
+        -112
+      ],
+      "id": "36156877-5953-43d9-a1fe-75a6f11e29fb",
+      "name": "Respond 200"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, errors: $json.errors }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        672,
+        112
+      ],
+      "id": "908b5f7a-4c6e-4368-8fdd-06cd3232dfdf",
+      "name": "Respond 400"
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "=<b>{{ String($('Validate & Segment').item.json.title ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}</b>\nКлиент: {{ String($('Validate & Segment').item.json.client_name ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\nБюджет: {{ String($('Validate & Segment').item.json.budget ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}{{ $('Validate & Segment').item.json.valid ? '' : '\\nПричина: ' + $('Validate & Segment').item.json.errors.join('; ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        0
+      ],
+      "id": "7f490cba-974b-424c-8e6c-a655312c2cba",
+      "name": "TG: Notify Team",
+      "webhookId": "a031c646-6940-4ad5-a335-2d92bc333512",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "list"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Validate & Segment').item.json.sheet }}"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $now.toFormat('yyyy-MM-dd HH:mm:ss') }}",
+            "client_name": "={{ $('Validate & Segment').item.json.client_name }}",
+            "budget": "={{ $('Validate & Segment').item.json.budget }}",
+            "segment": "={{ $('Validate & Segment').item.json.segment }}",
+            "source_url": "={{ $('Validate & Segment').item.json.source_url }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "client_name",
+              "displayName": "client_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "budget",
+              "displayName": "budget",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "segment",
+              "displayName": "segment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_url",
+              "displayName": "source_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1120,
+        0
+      ],
+      "id": "2a27b8e4-8a7a-43e9-9a91-028e941bb31d",
+      "name": "Sheets: Log to Segment Tab",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "content": "## 1. Secure Intake\nPOST + Header Auth: only requests with the secret key are accepted. The caller gets 200 or 400 with the reason.",
+        "height": 360,
+        "width": 380,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -224
+      ],
+      "id": "f3471705-a289-47df-9b2f-12ce11661891",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "## 2. Validation & Routing\nName must be present, budget must be a number. Segment by budget: VIP ≥ 1000, standard_1 ≥ 600, standard_2 ≥ 300, mini < 300. Invalid requests go to Fallback for manual check.",
+        "height": 360,
+        "width": 640,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -224
+      ],
+      "id": "4fe49a4e-26c2-4908-be93-c1c7ae45dc67",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "## 3. Notify & Log\nOne Telegram alert and one Sheets node: the tab is chosen by segment, so a new segment needs no new branch.",
+        "height": 360,
+        "width": 440,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        840,
+        -224
+      ],
+      "id": "800b270e-0fa5-4095-ac59-6e487890345a",
+      "name": "Sticky Note2"
+    }
+  ],
+  "connections": {
+    "Webhook (POST)": {
+      "main": [
+        [
+          {
+            "node": "Validate & Segment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Segment": {
+      "main": [
+        [
+          {
+            "node": "Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 200": {
+      "main": [
+        [
+          {
+            "node": "TG: Notify Team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 400": {
+      "main": [
+        [
+          {
+            "node": "TG: Notify Team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TG: Notify Team": {
+      "main": [
+        [
+          {
+            "node": "Sheets: Log to Segment Tab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Europe/Moscow",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "tags": []
+}

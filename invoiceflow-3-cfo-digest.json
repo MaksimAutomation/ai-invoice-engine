@@ -1,0 +1,162 @@
+{
+  "name": "InvoiceFlow — Executive CFO Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 📊 CFO Digest\nПо будням в 9:00 (Europe/Warsaw) отправляет в Telegram: поток счетов за сутки, очередь на проверку с суммами по валютам и зависшими дольше 48 ч, оплаты на 14 дней, KPI автоодобрения за 30 дней, дедлайны договоров на 60 дней и здоровье системы.",
+        "height": 300,
+        "width": 1120,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -400
+      ],
+      "name": "Note: About",
+      "id": "fe74382d-cbca-4ba8-bd37-3fd4a00a2f2f"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "55936660-8c90-474a-ab11-85d6480f6b01",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH\ninv_24h AS (\n  SELECT\n    COUNT(*) AS received_24h,\n    COUNT(*) FILTER (WHERE status = 'AUTO_APPROVED') AS auto_24h,\n    COUNT(*) FILTER (WHERE status <> 'AUTO_APPROVED') AS review_24h\n  FROM invoices\n  WHERE processed_at >= NOW() - INTERVAL '24 hours'\n),\ndecisions_24h AS (\n  SELECT\n    COUNT(*) FILTER (WHERE status = 'APPROVED') AS approved_24h,\n    COUNT(*) FILTER (WHERE status = 'REJECTED') AS rejected_24h\n  FROM invoices\n  WHERE reviewed_at >= NOW() - INTERVAL '24 hours'\n),\nqueue AS (\n  SELECT\n    COUNT(*) AS pending_count,\n    COUNT(*) FILTER (WHERE processed_at < NOW() - INTERVAL '48 hours') AS stale_count\n  FROM invoices\n  WHERE status = 'NEEDS_REVIEW'\n),\nqueue_by_currency AS (\n  SELECT COALESCE(json_agg(q ORDER BY q.amount DESC), '[]'::json) AS items\n  FROM (\n    SELECT COALESCE(currency, '???') AS currency, SUM(total) AS amount\n    FROM invoices\n    WHERE status = 'NEEDS_REVIEW'\n    GROUP BY 1\n  ) q\n),\nkpi_30d AS (\n  SELECT\n    COUNT(*) AS processed_30d,\n    COUNT(*) FILTER (WHERE status = 'AUTO_APPROVED') AS auto_30d,\n    COUNT(*) FILTER (WHERE COALESCE(risk_reasons::text, '') ILIKE '%IBAN%') AS iban_flags_30d\n  FROM invoices i\n  WHERE processed_at >= NOW() - INTERVAL '30 days'\n    AND (to_jsonb(i) ->> 'is_valid') IS DISTINCT FROM 'false'\n),\ndue_list AS (\n  SELECT invoice_number, supplier_name, total, currency, due_date, status\n  FROM invoices i\n  WHERE due_date IS NOT NULL\n    AND due_date <= CURRENT_DATE + 14\n    AND status IN ('AUTO_APPROVED', 'APPROVED', 'NEEDS_REVIEW')\n    AND UPPER(COALESCE(to_jsonb(i) ->> 'payment_status', '')) NOT IN ('PAID', 'ОПЛАЧЕН')\n),\ndue_soon AS (\n  SELECT\n    COALESCE((SELECT json_agg(x ORDER BY x.due_date)\n              FROM (SELECT * FROM due_list ORDER BY due_date LIMIT 7) x), '[]'::json) AS items,\n    (SELECT COUNT(*) FROM due_list) AS due_count,\n    (SELECT COUNT(*) FROM due_list WHERE due_date < CURRENT_DATE) AS overdue_count\n),\ncontract_stats AS (\n  SELECT\n    COUNT(*) AS total_contracts,\n    COUNT(*) FILTER (WHERE status = 'PENDING_LEGAL_REVIEW') AS pending_contracts,\n    COUNT(*) FILTER (WHERE legal_risk_score >= 60) AS high_risk_contracts\n  FROM contracts\n),\ncontract_deadlines AS (\n  SELECT COALESCE(json_agg(x ORDER BY x.deadline), '[]'::json) AS items\n  FROM (\n    SELECT\n      contract_number, counterparty_name, legal_risk_score,\n      cancellation_deadline, expiration_date,\n      COALESCE(cancellation_deadline, expiration_date) AS deadline,\n      (cancellation_deadline IS NOT NULL) AS is_cancellation\n    FROM contracts\n    WHERE COALESCE(cancellation_deadline, expiration_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 60\n    ORDER BY COALESCE(cancellation_deadline, expiration_date)\n    LIMIT 5\n  ) x\n)\nSELECT\n  i.received_24h, i.auto_24h, i.review_24h,\n  d.approved_24h, d.rejected_24h,\n  q.pending_count, q.stale_count,\n  qc.items AS queue_by_currency,\n  k.processed_30d, k.auto_30d, k.iban_flags_30d,\n  ds.items AS due_soon_invoices, ds.due_count, ds.overdue_count,\n  c.total_contracts, c.pending_contracts, c.high_risk_contracts,\n  cd.items AS contract_deadlines\nFROM inv_24h i\nCROSS JOIN decisions_24h d\nCROSS JOIN queue q\nCROSS JOIN queue_by_currency qc\nCROSS JOIN kpi_30d k\nCROSS JOIN due_soon ds\nCROSS JOIN contract_stats c\nCROSS JOIN contract_deadlines cd;\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        224,
+        0
+      ],
+      "id": "81651cc4-1ccc-4fc7-995f-a1689cab2142",
+      "name": "Fetch CFO Metrics"
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $('Fetch CFO Metrics').first().json || {};\nconst opsItem = $('Fetch Ops Health').first();\nconst ops = opsItem && opsItem.json && !opsItem.json.error ? opsItem.json : null;\n\n// Telegram HTML: экранируем всё, что пришло из базы\nconst esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };\nconst money = (v) => num(v).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst d10 = (v) => (v ? String(v).slice(0, 10) : '-');\nconst ru = (v) => { const s = d10(v); const m = s.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/); return m ? `${m[3]}.${m[2]}.${m[1]}` : s; };\nconst arr = (v) => {\n  if (Array.isArray(v)) return v;\n  if (typeof v === 'string') { try { const p = JSON.parse(v); return Array.isArray(p) ? p : []; } catch (_) { return []; } }\n  return [];\n};\nconst todayIso = $now.toFormat('yyyy-MM-dd');\n\nconst lines = [];\nlines.push(`📊 <b>CFO-ДАЙДЖЕСТ · ${$now.toFormat('dd.MM.yyyy')}</b>`);\n\n// --- Счета за сутки\nlines.push('', '<b>💳 Счета за 24 часа</b>');\nlines.push(`📥 Поступило: ${num(row.received_24h)} (автоодобрено: ${num(row.auto_24h)}, на проверку: ${num(row.review_24h)})`);\nlines.push(`✅ Решения: одобрено ${num(row.approved_24h)}, отклонено ${num(row.rejected_24h)}`);\n\n// --- Очередь\nconst queue = arr(row.queue_by_currency);\nlines.push('', '<b>⏳ Очередь на проверку</b>');\nif (num(row.pending_count) === 0) {\n  lines.push('Очередь пуста');\n} else {\n  const sums = queue.map((q) => `${money(q.amount)} ${esc(q.currency)}`).join(' + ');\n  lines.push(`${num(row.pending_count)} шт. на ${sums || '-'}`);\n  if (num(row.stale_count) > 0) lines.push(`⚠️ Ждут решения дольше 48 ч: ${num(row.stale_count)}`);\n}\n\n// --- Ближайшие оплаты\nconst due = arr(row.due_soon_invoices);\nlines.push('', `<b>📅 К оплате в ближайшие 14 дней</b> (${num(row.due_count)})`);\nif (due.length === 0) {\n  lines.push('Срочных оплат нет');\n} else {\n  if (num(row.overdue_count) > 0) lines.push(`🔴 Просрочено: ${num(row.overdue_count)}`);\n  for (const inv of due) {\n    const overdue = d10(inv.due_date) < todayIso;\n    const mark = overdue ? '🔴' : (inv.status === 'NEEDS_REVIEW' ? '🟡' : '•');\n    lines.push(`${mark} ${ru(inv.due_date)} · ${esc(inv.invoice_number || 'б/н')} · ${esc(inv.supplier_name || '-')} · ${money(inv.total)} ${esc(inv.currency || '')}`.trim());\n  }\n  const rest = num(row.due_count) - due.length;\n  if (rest > 0) lines.push(`… и ещё ${rest}`);\n  lines.push('🟡 = счёт ещё не одобрен');\n}\n\n// --- KPI за 30 дней\nconst processed = num(row.processed_30d);\nconst autoRate = processed ? Math.round((num(row.auto_30d) / processed) * 100) : 0;\nlines.push('', '<b>📈 За 30 дней</b>');\nlines.push(`Обработано счетов: ${processed} · автоодобрение: ${autoRate}% · флагов по IBAN: ${num(row.iban_flags_30d)}`);\n\n// --- Договоры\nconst contracts = arr(row.contract_deadlines);\nlines.push('', '<b>📑 Договоры</b>');\nlines.push(`В реестре: ${num(row.total_contracts)} · на юр. проверке: ${num(row.pending_contracts)} · высокий риск: ${num(row.high_risk_contracts)}`);\nif (contracts.length) {\n  lines.push('⏰ Дедлайны на 60 дней:');\n  for (const c of contracts) {\n    const what = c.is_cancellation ? 'отказ от продления до' : 'истекает';\n    lines.push(`• ${esc(c.contract_number || 'б/н')} (${esc(c.counterparty_name || '-')}) · ${what} ${ru(c.deadline)} · риск ${num(c.legal_risk_score)}/100`);\n  }\n}\n\n// --- Здоровье системы\nif (ops) {\n  const parts = [];\n  if (ops.failures_24h !== null && ops.failures_24h !== undefined) parts.push(`сбоев: ${num(ops.failures_24h)}`);\n  if (ops.invalid_files_24h !== null && ops.invalid_files_24h !== undefined) parts.push(`отклонённых файлов: ${num(ops.invalid_files_24h)}`);\n  if (ops.other_docs_24h !== null && ops.other_docs_24h !== undefined) parts.push(`прочих документов: ${num(ops.other_docs_24h)}`);\n  if (parts.length) lines.push('', '<b>⚙️ Система за 24 часа</b>', parts.join(' · '));\n}\n\nreturn [{ json: { digest_text: lines.join('\\n') } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "8b8b4924-fe3f-46e4-9277-e650155bfef1",
+      "name": "Format CFO Digest"
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.digest_text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        0
+      ],
+      "id": "834e7ac5-6e1f-4cac-920b-48d1eaab37af",
+      "name": "Send CFO Digest",
+      "webhookId": "f33a5ddc-cd3d-4942-8cf7-a83308f7cd89",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 4000
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Здоровье системы за 24 часа. Колонку с датой ищем гибко (created_at / failed_at / logged_at),\n-- чтобы запрос не зависел от точной схемы таблиц. Если таблицы нет, нода не уронит отчёт.\nSELECT\n  (SELECT CASE\n            WHEN COUNT(*) = 0 THEN 0\n            WHEN bool_or(COALESCE(to_jsonb(f) ->> 'created_at', to_jsonb(f) ->> 'failed_at', to_jsonb(f) ->> 'logged_at') IS NOT NULL)\n              THEN COUNT(*) FILTER (WHERE COALESCE(to_jsonb(f) ->> 'created_at', to_jsonb(f) ->> 'failed_at', to_jsonb(f) ->> 'logged_at')::timestamptz >= NOW() - INTERVAL '24 hours')\n          END\n   FROM failed_documents f) AS failures_24h,\n  (SELECT CASE\n            WHEN COUNT(*) = 0 THEN 0\n            WHEN bool_or(COALESCE(to_jsonb(a) ->> 'created_at', to_jsonb(a) ->> 'event_time', to_jsonb(a) ->> 'logged_at') IS NOT NULL)\n              THEN COUNT(*) FILTER (WHERE a.event_type = 'INVALID_FILE_REJECTED'\n                AND COALESCE(to_jsonb(a) ->> 'created_at', to_jsonb(a) ->> 'event_time', to_jsonb(a) ->> 'logged_at')::timestamptz >= NOW() - INTERVAL '24 hours')\n          END\n   FROM audit_logs a) AS invalid_files_24h,\n  (SELECT CASE\n            WHEN COUNT(*) = 0 THEN 0\n            WHEN bool_or(COALESCE(to_jsonb(a) ->> 'created_at', to_jsonb(a) ->> 'event_time', to_jsonb(a) ->> 'logged_at') IS NOT NULL)\n              THEN COUNT(*) FILTER (WHERE a.event_type = 'UNSUPPORTED_DOCUMENT_TYPE'\n                AND COALESCE(to_jsonb(a) ->> 'created_at', to_jsonb(a) ->> 'event_time', to_jsonb(a) ->> 'logged_at')::timestamptz >= NOW() - INTERVAL '24 hours')\n          END\n   FROM audit_logs a) AS other_docs_24h;\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        448,
+        0
+      ],
+      "name": "Fetch Ops Health",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "id": "ec7ccc16-c16b-4e1b-82b5-27d37ad83160"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch CFO Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch CFO Metrics": {
+      "main": [
+        [
+          {
+            "node": "Fetch Ops Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format CFO Digest": {
+      "main": [
+        [
+          {
+            "node": "Send CFO Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Ops Health": {
+      "main": [
+        [
+          {
+            "node": "Format CFO Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Europe/Warsaw"
+  },
+  "tags": []
+}
